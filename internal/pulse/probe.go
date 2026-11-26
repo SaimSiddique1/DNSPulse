@@ -17,7 +17,7 @@ type freshness string
 const (
 	unavailable freshness = "UNAVAILABLE"
 	current     freshness = "CURRENT"
-	pending     freshness = "WITHIN TTL"
+	pending     freshness = "WITHIN GRACE"
 	stale       freshness = "STALE"
 	unexpected  freshness = "UNEXPECTED"
 )
@@ -76,14 +76,14 @@ func probe(ctx context.Context, timeout time.Duration, addr string, want publica
 		result.err = err
 		return
 	}
-	var packet [maxPacket + 1]byte
+	var packet [65535]byte
 	n, err := conn.Read(packet[:])
-	result.observed = time.Now()
-	result.rtt = result.observed.Sub(start)
 	if err != nil {
 		result.err = err
 		return
 	}
+	result.observed = time.Now()
+	result.rtt = result.observed.Sub(start)
 	value, ttl, err := readTXT(packet[:n], id)
 	if err != nil {
 		result.err = err

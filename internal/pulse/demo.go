@@ -49,7 +49,7 @@ func Demo(ctx context.Context, out io.Writer) error {
 	faultIndex := len(p.regions) - 1
 	p.paused = p.regions[faultIndex]
 	want = p.publish()
-	fmt.Fprintf(out, "\nPaused publication in %s. Previous TTL grace is %d s.\n", p.paused.name, want.previous.ttl)
+	fmt.Fprintf(out, "\nPaused publication in %s. Publication grace is %d s (previous record TTL).\n", p.paused.name, want.previous.ttl)
 	results = runProbe()
 	report(out, "First probe after fault injection", p.regions, want, results)
 	if !availableEverywhere(results) || results[faultIndex].version != want.previous.version {
@@ -70,7 +70,7 @@ func Demo(ctx context.Context, out io.Writer) error {
 	if !availableEverywhere(results) || releaseAllowed(results) {
 		return fmt.Errorf("expected all availability checks to pass with the release blocked")
 	}
-	fmt.Fprintf(out, "Fault detection latency (publication to stale observation) = %s\n",
+	fmt.Fprintf(out, "Stale classification latency (publication to stale observation) = %s\n",
 		results[faultIndex].observed.Sub(want.started).Round(time.Microsecond))
 
 	released := time.Now()
@@ -105,21 +105,29 @@ func availableEverywhere(results []probeResult) bool {
 func report(out io.Writer, phase string, regions []*region, want publication, results []probeResult) {
 	fmt.Fprintf(out, "\n%s (expected version %d)\n", phase, want.current.version)
 	for i, result := range results {
-		if result.state == unavailable {
-			fmt.Fprintf(out, "  %-8s availability=FAIL latency=- freshness=%s (%v)\n",
-				regions[i].name, result.state, result.err)
-			continue
-		}
 		latency := result.rtt.String()
 		if result.rtt == 0 {
 			latency = "below timer resolution"
 		}
+		if result.state == unavailable {
+			response := "REJECTED"
+			if result.observed.IsZero() {
+				response, latency = "NO_REPLY", "-"
+			}
+			fmt.Fprintf(out, "  %-8s availability=FAIL response=%s latency=%s freshness=%s (%v)\n",
+				regions[i].name, response, latency, result.state, result.err)
+			continue
+		}
 		version := fmt.Sprint(result.version)
 		if result.err != nil {
-			version = result.err.Error()
+			version = "-"
 		}
-		fmt.Fprintf(out, "  %-8s availability=PASS latency=%s freshness=%s version=%s ttl=%ds\n",
+		fmt.Fprintf(out, "  %-8s availability=PASS latency=%s freshness=%s version=%s ttl=%ds",
 			regions[i].name, latency, result.state, version, result.ttl)
+		if result.err != nil {
+			fmt.Fprintf(out, " (%v)", result.err)
+		}
+		fmt.Fprintln(out)
 	}
 	if releaseAllowed(results) {
 		fmt.Fprintln(out, "  Simulated deployment: ALLOWED")

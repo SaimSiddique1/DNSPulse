@@ -60,9 +60,12 @@ func txtResponse(query []byte, served record) []byte {
 }
 
 func readTXT(packet []byte, id uint16) (string, uint32, error) {
+	if len(packet) < headerSize || len(packet) > maxPacket {
+		return "", 0, fmt.Errorf("invalid DNS message size (%d bytes)", len(packet))
+	}
 	end, ok := questionEnd(packet)
-	if !ok || len(packet) > maxPacket || binary.BigEndian.Uint16(packet) != id {
-		return "", 0, errors.New("invalid DNS response or mismatched question")
+	if !ok || binary.BigEndian.Uint16(packet) != id {
+		return "", 0, errors.New("DNS response does not match the query ID or question")
 	}
 	flags := binary.BigEndian.Uint16(packet[2:])
 	if flags&^0x0100 != 0x8400 {

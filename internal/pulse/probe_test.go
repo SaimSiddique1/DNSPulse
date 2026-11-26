@@ -1,9 +1,11 @@
 package pulse
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"net"
+	"strings"
 	"testing"
 	"time"
 )
@@ -92,4 +94,67 @@ func TestProbeTimesOutOnSilentSocket(t *testing.T) {
 	if result.state != unavailable || !errors.As(result.err, &networkError) || !networkError.Timeout() {
 		t.Fatalf("expected unavailable on timeout, got %+v", result)
 	}
+	if got := reportSingleProbe(result); !strings.Contains(got, "availability=FAIL response=NO_REPLY") {
+		t.Fatalf("unexpected timeout report: %s", got)
+	}
+}
+
+func TestProbeResponseReporting(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		change   func([]byte) []byte
+		state    freshness
+		reported string
+	}{
+		{"malformed", func(packet []byte) []byte { return packet[:1] }, unavailable, "availability=FAIL response=REJECTED"},
+		{"mismatched ID", func(packet []byte) []byte {
+			packet[0] ^= 1
+			return packet
+		}, unavailable, "availability=FAIL response=REJECTED"},
+		{"invalid version", func(packet []byte) []byte {
+			copy(packet[len(packet)-len("version=1"):], "unversion")
+			return packet
+		}, unexpected, "freshness=UNEXPECTED version=-"},
+		{"future version", func(packet []byte) []byte {
+			packet[len(packet)-1] = '2'
+			return packet
+		}, unexpected, "freshness=UNEXPECTED version=2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			listener, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer listener.Close()
+			if err := listener.SetDeadline(time.Now().Add(2 * time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			want := publication{current: record{version: 1, ttl: 1}}
+			addr := listener.LocalAddr().String()
+			done := make(chan probeResult, 1)
+			go func() { done <- probe(context.Background(), 2*time.Second, addr, want) }()
+			var packet [maxPacket]byte
+			n, peer, err := listener.ReadFromUDP(packet[:])
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := listener.WriteToUDP(tc.change(txtResponse(packet[:n], want.current)), peer); err != nil {
+				t.Fatal(err)
+			}
+			result := <-done
+			if result.state != tc.state || result.observed.IsZero() || releaseAllowed([]probeResult{result}) {
+				t.Fatalf("unexpected probe result: %+v", result)
+			}
+			got := reportSingleProbe(result)
+			if !strings.Contains(got, tc.reported) || (tc.state == unexpected && !strings.Contains(got, "availability=PASS")) {
+				t.Fatalf("unexpected report: %s", got)
+			}
+		})
+	}
+}
+
+func reportSingleProbe(result probeResult) string {
+	var out bytes.Buffer
+	report(&out, "Probe", []*region{{name: "test"}}, publication{}, []probeResult{result})
+	return out.String()
 }
